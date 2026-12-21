@@ -217,6 +217,13 @@ export interface DemoCustomer {
   longitude?: number;
   billingStatus?: 'PAID' | 'UNPAID' | 'WAIVED';
   hasOctoberArrears?: boolean;
+  hasArrears?: boolean;
+  pastArrearsCount?: number;
+  pastArrearsAmount?: number;
+  currentUnpaidAmount?: number;
+  arrearsInvoiceIds?: number[];
+  arrearsPeriodLabels?: string;
+  activePeriodName?: string;
   unpaidMonths?: number;
   totalArrears?: number;
   octoberInvoiceId?: number | null;

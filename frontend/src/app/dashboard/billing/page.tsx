@@ -107,14 +107,14 @@ export default function BillingPage() {
         body: JSON.stringify({
           customer_id: waiveCustomer.id,
           connection_no: waiveCustomer.connectionNo,
-          billing_period_id: "6", // Oktober 2026
+          invoice_id: waiveCustomer.octoberInvoiceId || undefined,
           reason_category: waiveReason,
           notes: waiveNotes,
         }),
       });
 
       if (res?.status === "success") {
-        setWaiveSuccessMsg(`Tagihan Oktober untuk ${waiveCustomer.name} berhasil diputihkan (Rp 0).`);
+        setWaiveSuccessMsg(`Tagihan tunggakan untuk ${waiveCustomer.name} berhasil diputihkan (Rp 0).`);
         setWaiveCustomer(null);
         setWaiveNotes("");
         await fetchData();
@@ -228,7 +228,14 @@ export default function BillingPage() {
               : "INACTIVE") as any,
             tariffType: item.customer_type?.name || "Rumah Tangga",
             billingStatus: item.billing_status || "UNPAID",
-            hasOctoberArrears: Boolean(item.has_october_arrears),
+            hasOctoberArrears: Boolean(item.has_arrears ?? item.has_october_arrears),
+            hasArrears: Boolean(item.has_arrears ?? item.has_october_arrears),
+            pastArrearsCount: Number(item.past_arrears_count || 0),
+            pastArrearsAmount: Number(item.past_arrears_amount || 0),
+            currentUnpaidAmount: Number(item.current_unpaid_amount || 0),
+            arrearsInvoiceIds: Array.isArray(item.arrears_invoice_ids) ? item.arrears_invoice_ids.map(Number) : [],
+            arrearsPeriodLabels: item.arrears_period_labels || "",
+            activePeriodName: item.active_period_name || "",
             unpaidMonths: Number(item.unpaid_months || (item.billing_status === "UNPAID" ? 1 : 0)),
             totalArrears: Number(item.total_arrears || (item.billing_status === "UNPAID" ? 10000 : 0)),
             octoberInvoiceId: item.october_invoice_id ? Number(item.october_invoice_id) : null,
@@ -307,7 +314,7 @@ export default function BillingPage() {
 
   // List untuk Broadcast Modal
   const broadcastList: BroadcastCustomer[] = useMemo(() => {
-    const activePeriod = rolloverStatus?.current_period_name || "November 2026";
+    const activePeriod = rolloverStatus?.current_period_name || "Periode Berjalan";
     return filteredByTenant.map((c) => {
       const inv = unpaidInvoices[c.connectionNo] || unpaidInvoices[`CUST_${c.id}`];
       return {
@@ -320,9 +327,9 @@ export default function BillingPage() {
           c.kpspamsName ||
           (Number(c.kpspamsId) === 1 ? "KPSPAMS Lemo Baru" : `KPSPAMS Unit ${c.kpspamsId}`),
         billingStatus: c.billingStatus,
-        totalAmount: inv?.total_amount ? Number(inv.total_amount) : 10000,
+        totalAmount: inv?.total_amount ? Number(inv.total_amount) : (c.totalArrears || 10000),
         periodName: inv?.period_name || activePeriod,
-        dueDate: "20 November 2026",
+        dueDate: inv?.due_date ? new Date(inv.due_date).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }) : "Tanggal 20 Bulan Berjalan",
       };
     });
   }, [filteredByTenant, unpaidInvoices, rolloverStatus]);
@@ -363,18 +370,19 @@ export default function BillingPage() {
   // Build Personalized WA Draft Message
   const getPersonalWaMessage = (customer: DemoCustomer) => {
     const kName = customer.kpspamsName || "KPSPAMS Lemo Baru";
-    const periodName = rolloverStatus?.current_period_name || "November 2026";
-    const hasOktArrears = (customer as any).hasOctoberArrears;
-    if (hasOktArrears) {
+    const periodName = rolloverStatus?.current_period_name || customer.activePeriodName || "Periode Berjalan";
+    const hasPastArrears = Boolean(customer.hasArrears ?? customer.hasOctoberArrears);
+    const periodLabels = customer.arrearsPeriodLabels || "periode sebelumnya";
+    if (hasPastArrears) {
       return (
-        `Yth. Bpk/Ibu ${customer.name}, tagihan air bersih ${kName} terdapat tunggakan periode Oktober 2026 dan tagihan berjalan ${periodName}. ` +
-        `Total kewajiban: Rp ${((customer as any).totalArrears || 20000).toLocaleString("id-ID")},-. ` +
+        `Yth. Bpk/Ibu ${customer.name}, tagihan air bersih ${kName} terdapat tunggakan (${periodLabels}) dan tagihan berjalan ${periodName}. ` +
+        `Total kewajiban: Rp ${(customer.totalArrears || 20000).toLocaleString("id-ID")},-. ` +
         `Mohon segera melakukan pembayaran. Cek rincian di: sikpspams-kuajang.pages.dev/portal?sr=${customer.connectionNo}`
       );
     }
     return (
       `Yth. Bpk/Ibu ${customer.name}, tagihan air bersih ${kName} ${periodName} ` +
-      `sebesar Rp 10.000,- telah terbit. Jatuh tempo: 20 November 2026. ` +
+      `sebesar Rp 10.000,- telah terbit. Jatuh tempo: tanggal 20. ` +
       `Cek rincian di: sikpspams-kuajang.pages.dev/portal?sr=${customer.connectionNo}`
     );
   };
@@ -577,7 +585,7 @@ export default function BillingPage() {
               </div>
             </div>
             <p className="text-[11px] text-rose-600 font-bold mt-2">
-              🔴 {stats.octoberArrears} Menunggak Okt • 🔵 {stats.novemberCurrent} Berjalan Nov
+              🔴 {stats.octoberArrears} Menunggak • 🔵 {stats.novemberCurrent} Berjalan
             </p>
           </Card>
 
@@ -611,7 +619,7 @@ export default function BillingPage() {
               <span>Format Pesan Otomatis Pengingat WhatsApp Resmi:</span>
             </div>
             <div className="font-mono text-xs bg-white/90 p-3 rounded-xl border border-emerald-200 text-slate-800 shadow-xs">
-              &quot;Yth. Bpk/Ibu [Nama], tagihan air bersih KPSPAMS Lemo Baru periode {rolloverStatus?.current_period_name || "November 2026"} sebesar Rp [Nominal],- telah terbit. Jatuh tempo: 20 November 2026. Cek rincian di: sikpspams-kuajang.pages.dev/portal?sr=[NoSR]&quot;
+              &quot;Yth. Bpk/Ibu [Nama], tagihan air bersih KPSPAMS Lemo Baru periode {rolloverStatus?.current_period_name || "Periode Berjalan"} sebesar Rp [Nominal],- telah terbit. Jatuh tempo: tanggal 20. Cek rincian di: sikpspams-kuajang.pages.dev/portal?sr=[NoSR]&quot;
             </div>
           </div>
           <button
@@ -680,9 +688,9 @@ export default function BillingPage() {
                       ? "bg-rose-700 text-white shadow-xs"
                       : "text-rose-700 hover:text-rose-900"
                   }`}
-                  title="Warga yang masih menunggak tagihan Oktober 2026"
+                  title="Warga yang memiliki tunggakan periode sebelumnya"
                 >
-                  🔴 Tunggakan Okt ({stats.octoberArrears})
+                  🔴 Menunggak ({stats.octoberArrears})
                 </button>
                 <button
                   type="button"
@@ -692,9 +700,9 @@ export default function BillingPage() {
                       ? "bg-sky-600 text-white shadow-xs"
                       : "text-sky-700 hover:text-sky-900"
                   }`}
-                  title="Warga tagihan berjalan November (Oktober sudah lunas)"
+                  title="Warga tagihan berjalan periode aktif (tidak ada tunggakan lalu)"
                 >
-                  🔵 Berjalan Nov ({stats.novemberCurrent})
+                  🔵 Berjalan ({stats.novemberCurrent})
                 </button>
                 <button
                   type="button"
@@ -756,7 +764,7 @@ export default function BillingPage() {
                               : ""
                           }`}
                         >
-                          {isPaid ? "✓ Lunas" : c.hasOctoberArrears ? "🔴 Menunggak Okt" : "🔵 Berjalan Nov"}
+                          {isPaid ? "✓ Lunas" : c.hasOctoberArrears ? `🔴 Menunggak ${c.unpaidMonths || 2} Bln` : "🔵 Berjalan"}
                         </Badge>
                         {c.hasOctoberArrears && (
                           <button
@@ -812,7 +820,9 @@ export default function BillingPage() {
                           Rp {(c.totalArrears || (c.hasOctoberArrears ? 20000 : 10000)).toLocaleString("id-ID")},-
                         </span>
                         {c.hasOctoberArrears && (
-                          <span className="block text-[10px] font-bold text-rose-600">2 Bln (Okt + Nov)</span>
+                          <span className="block text-[10px] font-bold text-rose-600">
+                            {c.unpaidMonths || 2} Bln ({c.arrearsPeriodLabels || "Tunggakan"} + Berjalan)
+                          </span>
                         )}
                       </div>
                     </div>
@@ -933,9 +943,11 @@ export default function BillingPage() {
                             Rp {(c.totalArrears || (c.hasOctoberArrears ? 20000 : 10000)).toLocaleString("id-ID")},-
                           </div>
                           {c.hasOctoberArrears ? (
-                            <span className="text-[10px] font-bold text-rose-600 block">2 Bln (Okt+Nov)</span>
+                            <span className="text-[10px] font-bold text-rose-600 block">
+                              {c.unpaidMonths || 2} Bln ({c.arrearsPeriodLabels || "Tunggakan"})
+                            </span>
                           ) : !isPaid ? (
-                            <span className="text-[10px] font-bold text-sky-600 block">1 Bln (Nov)</span>
+                            <span className="text-[10px] font-bold text-sky-600 block">1 Bln (Berjalan)</span>
                           ) : null}
                         </td>
                         <td className="py-3 px-4 text-center">
@@ -951,7 +963,7 @@ export default function BillingPage() {
                                   : ""
                               }`}
                             >
-                              {isPaid ? "✓ Lunas" : c.hasOctoberArrears ? "🔴 Menunggak Okt" : "🔵 Berjalan Nov"}
+                              {isPaid ? "✓ Lunas" : c.hasOctoberArrears ? `🔴 Menunggak ${c.unpaidMonths || 2} Bln` : "🔵 Berjalan"}
                             </Badge>
                             {c.hasOctoberArrears && (
                               <button
@@ -962,10 +974,10 @@ export default function BillingPage() {
                                   setWaiveNotes("");
                                 }}
                                 className="inline-flex items-center space-x-1 px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[10px] font-bold transition active:scale-95 shadow-2xs"
-                                title="Putihkan tagihan bulan Oktober (kompensasi)"
+                                title="Putihkan tagihan tunggakan terlama (kompensasi)"
                               >
                                 <Sparkles className="w-3 h-3 text-amber-700" />
-                                <span>Putihkan Okt</span>
+                                <span>Putihkan</span>
                               </button>
                             )}
                             {isPaid && canRevertPayment && (

@@ -67,6 +67,15 @@ interface OverviewApiData {
     atk_expenses?: number;
     other_expenses?: number;
     total_arrears: number;
+    arrears_count?: number;
+    arrears_invoices_count?: number;
+    current_period_name?: string;
+    current_billed_amount?: number;
+    current_billable_count?: number;
+    current_paid_amount?: number;
+    current_paid_count?: number;
+    current_unpaid_amount?: number;
+    current_unpaid_count?: number;
     total_waived?: number;
     waived_count?: number;
     collection_rate_percent: number;
@@ -554,14 +563,14 @@ function DashboardContent() {
             <>
               <div className="mt-1.5 sm:mt-2.5 flex items-baseline justify-between">
                 <span className="text-base sm:text-2xl font-black text-emerald-700 font-tabular truncate">
-                  Rp {Number((overviewData?.kpi as any)?.november_paid_amount || 0).toLocaleString("id-ID")}
+                  Rp {Number((overviewData?.kpi as any)?.current_paid_amount ?? (overviewData?.kpi as any)?.november_paid_amount ?? 0).toLocaleString("id-ID")}
                 </span>
-                <span className="text-[9px] sm:text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800" title="Realisasi penagihan bulan berjalan November">
-                  {Number((overviewData?.kpi as any)?.november_paid_count || 0)} SR Lunas
+                <span className="text-[9px] sm:text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800" title={`Realisasi penagihan ${overviewData?.context?.period || "periode berjalan"}`}>
+                  {Number((overviewData?.kpi as any)?.current_paid_count ?? (overviewData?.kpi as any)?.november_paid_count ?? 0)} SR Lunas
                 </span>
               </div>
               <p className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate">
-                Bulan berjalan: {Number((overviewData?.kpi as any)?.november_paid_count || 0)} dari 292 SR • Kas Masuk: Rp {(Number((overviewData?.kpi as any)?.all_time_collected || totalCollected) / 1000).toLocaleString("id-ID")}k
+                {overviewData?.context?.period || "Periode berjalan"}: {Number((overviewData?.kpi as any)?.current_paid_count ?? (overviewData?.kpi as any)?.november_paid_count ?? 0)} dari {Number((overviewData?.kpi as any)?.current_billable_count || totalCustomers)} SR • Total Kas: Rp {(Number((overviewData?.kpi as any)?.all_time_collected || totalCollected) / 1000).toLocaleString("id-ID")}k
               </p>
             </>
           ) : (
@@ -575,7 +584,7 @@ function DashboardContent() {
                 </span>
               </div>
               <p className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate">
-                {Number((overviewData?.kpi as any)?.all_time_paid_count || Math.round(totalCollected / 10000))} SR terbayar lunas (Kumulatif Okt + Nov)
+                {Number((overviewData?.kpi as any)?.all_time_paid_count || Math.round(totalCollected / 10000))} SR terbayar lunas (Kumulatif Seluruh Periode)
               </p>
             </>
           )}
@@ -602,11 +611,11 @@ function DashboardContent() {
           </p>
         </Card>
 
-        {/* Metric 7: Tunggakan Berjalan (Oktober) */}
+        {/* Metric 7: Tunggakan Periode Lalu (Dinamis) */}
         <Card className="p-3 sm:p-4 rounded-xl sm:rounded-2xl">
           <div className="flex items-center justify-between">
             <span className="text-[9px] sm:text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
-              Tunggakan Okt
+              Tunggakan Lalu
             </span>
             <div className="p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-rose-50 text-rose-700">
               <AlertTriangle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -619,13 +628,15 @@ function DashboardContent() {
             {totalArrears === 0 ? (
               <Badge variant="success" size="sm" className="text-[9px] px-1.5 py-0">Nihil</Badge>
             ) : (
-              <Badge variant="danger" size="sm" className="text-[9px] px-1.5 py-0">{Math.round(totalArrears / 10000)} SR</Badge>
+              <Badge variant="danger" size="sm" className="text-[9px] px-1.5 py-0">
+                {Number(overviewData?.kpi?.arrears_count ?? Math.round(totalArrears / 10000))} SR
+              </Badge>
             )}
           </div>
           <p className="text-[9px] sm:text-[11px] text-rose-600 font-medium mt-0.5 truncate">
             {totalArrears === 0
-              ? "Tidak ada piutang"
-              : `${Math.round(totalArrears / 10000)} SR rekening lewat jatuh tempo`}
+              ? "Tidak ada tunggakan periode lalu"
+              : `${Number(overviewData?.kpi?.arrears_invoices_count ?? Math.round(totalArrears / 10000))} lembar lewat jatuh tempo (${Number(overviewData?.kpi?.arrears_count ?? 0)} SR)`}
           </p>
         </Card>
 

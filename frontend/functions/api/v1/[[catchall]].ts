@@ -493,7 +493,11 @@ export async function onRequest(context: any) {
       `);
 
       const nextBpLmb = newBpRes.find((p: any) => String(p.kpspams_id) === '1') || newBpRes[0];
-      const nextBpId = String(nextBpLmb.id);
+      const nextBpIdByKpspams = new Map<string, string>();
+      for (const p of newBpRes) {
+        nextBpIdByKpspams.set(String(p.kpspams_id), String(p.id));
+      }
+      const nextBpFallbackId = String(nextBpLmb.id);
 
       // 4. Ambil seluruh sambungan aktif beserta stand akhir meteran sebelumnya
       const activeConns = await sql.query(`
@@ -519,8 +523,10 @@ export async function onRequest(context: any) {
         let pIdx = 1;
 
         for (const c of activeConns) {
+          const unitIdStr = String(c.kpspams_id || 1);
+          const unitBpId = nextBpIdByKpspams.get(unitIdStr) || nextBpFallbackId;
           const srCode = (c.connection_no || `SR-${c.connection_id}`).replace(/[^A-Za-z0-9]/g, "").slice(-6);
-          const invNum = `INV/${nextYear}${nextMonthStr}/KP01/${srCode.toUpperCase()}`;
+          const invNum = `INV/${nextYear}${nextMonthStr}/KP0${unitIdStr}/${srCode.toUpperCase()}`;
           const isSosial = String(c.customer_type_id) === '3' || (c.full_name && c.full_name.toLowerCase().includes('mesjid'));
           const invStatus = isSosial ? 'WAIVED' : 'UNPAID';
           const balDue = isSosial ? '0' : '10000';
@@ -528,8 +534,8 @@ export async function onRequest(context: any) {
 
           invoiceValues.push(`($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, '${nextYear}-${nextMonthStr}-01 00:00:00+00', '${nextYear}-${nextMonthStr}-20 23:59:59+00', '0', '0', '10000', '0', '0', '10000', '0', '${balDue}', '${invStatus}', $${pIdx + 5}, NOW(), NOW())`);
           invoiceParams.push(
-            String(c.kpspams_id || 1),
-            nextBpId,
+            unitIdStr,
+            unitBpId,
             String(c.connection_id),
             String(c.customer_id),
             invNum,
@@ -555,10 +561,12 @@ export async function onRequest(context: any) {
         let rIdx = 1;
 
         for (const c of activeConns) {
+          const unitIdStr = String(c.kpspams_id || 1);
+          const unitBpId = nextBpIdByKpspams.get(unitIdStr) || nextBpFallbackId;
           readingValues.push(`($${rIdx}, $${rIdx + 1}, $${rIdx + 2}, $${rIdx + 3}, '${nextYear}-${nextMonthStr}-01', $${rIdx + 4}, $${rIdx + 5}, '0', 'PENDING', 'Stand awal otomatis dari tutup buku ${curPeriodName}', NOW(), NOW())`);
           readingParams.push(
-            String(c.kpspams_id || 1),
-            nextBpId,
+            unitIdStr,
+            unitBpId,
             String(c.connection_id),
             String(c.meter_id || ''),
             String(c.latest_reading || '0'),
@@ -582,7 +590,7 @@ export async function onRequest(context: any) {
         message: `Tutup buku ${curPeriodName} berhasil. ${nextPeriodName} telah dibuka dan ${createdCount} tagihan baru telah diterbitkan otomatis. Stand meter akhir ${curPeriodName} dialihkan sebagai stand awal ${nextPeriodName} untuk seluruh ${createdCount} SR. Data historis ${curPeriodName} tersimpan 100% aman.`,
         data: {
           closed_periods: activeIds.length,
-          new_period_id: nextBpId,
+          new_period_id: nextBpFallbackId,
           new_period_name: nextPeriodName,
           invoices_created: createdCount,
           total_amount_billed: createdCount * 10000,
@@ -607,10 +615,17 @@ export async function onRequest(context: any) {
             COALESCE(inv.invoice_status, 'UNPAID') as billing_status,
             inv.invoice_id,
             inv.total_amount as invoice_total,
+            COALESCE(inv.active_period_name, '') as active_period_name,
             COALESCE(arr.unpaid_months_count, 0) as unpaid_months,
             COALESCE(arr.total_arrears, 0) as total_arrears,
-            COALESCE(arr.has_october_arrears, false) as has_october_arrears,
-            arr.october_invoice_id,
+            COALESCE(arr.past_arrears_count, 0) as past_arrears_count,
+            COALESCE(arr.past_arrears_amount, 0) as past_arrears_amount,
+            COALESCE(arr.current_unpaid_amount, 0) as current_unpaid_amount,
+            COALESCE(arr.has_past_arrears, false) as has_arrears,
+            COALESCE(arr.has_past_arrears, false) as has_october_arrears,
+            arr.arrears_invoice_ids,
+            arr.arrears_period_labels,
+            arr.oldest_arrears_invoice_id as october_invoice_id,
             k.name as kpspams_name, k.code as kpspams_code
           FROM customers c
           LEFT JOIN connections conn ON c.id = CAST(conn.customer_id AS integer)
@@ -621,20 +636,46 @@ export async function onRequest(context: any) {
             ORDER BY id DESC LIMIT 1
           ) mr ON true
           LEFT JOIN LATERAL (
-            SELECT id as invoice_id, status as invoice_status, total_amount, balance_due, billing_period_id
-            FROM invoices 
-            WHERE connection_id = conn.id::text OR customer_id = c.id::text 
-            ORDER BY id DESC LIMIT 1
+            SELECT i.id as invoice_id, i.status as invoice_status, i.total_amount, i.balance_due, i.billing_period_id, bp_i.name as active_period_name
+            FROM invoices i
+            LEFT JOIN billing_periods bp_i ON bp_i.id::text = i.billing_period_id::text
+            WHERE i.connection_id = conn.id::text OR i.customer_id = c.id::text 
+            ORDER BY (CASE WHEN bp_i.status = 'OPEN' THEN 0 ELSE 1 END) ASC, i.billing_period_id::int DESC, i.id DESC LIMIT 1
           ) inv ON true
           LEFT JOIN LATERAL (
             SELECT 
               count(*)::int as unpaid_months_count,
-              COALESCE(sum(balance_due::numeric), 0) as total_arrears,
-              bool_or(billing_period_id = '6') as has_october_arrears,
-              MAX(CASE WHEN billing_period_id = '6' THEN id ELSE NULL END) as october_invoice_id
-            FROM invoices 
-            WHERE (connection_id = conn.id::text OR customer_id = c.id::text)
-              AND status = 'UNPAID'
+              COALESCE(sum(i.balance_due::numeric), 0) as total_arrears,
+              count(CASE WHEN COALESCE(bp_a.status, 'CLOSED') != 'OPEN' THEN 1 END)::int as past_arrears_count,
+              COALESCE(sum(CASE WHEN COALESCE(bp_a.status, 'CLOSED') != 'OPEN' THEN i.balance_due::numeric ELSE 0 END), 0) as past_arrears_amount,
+              COALESCE(sum(CASE WHEN bp_a.status = 'OPEN' THEN i.balance_due::numeric ELSE 0 END), 0) as current_unpaid_amount,
+              bool_or(COALESCE(bp_a.status, 'CLOSED') != 'OPEN') as has_past_arrears,
+              MIN(CASE WHEN COALESCE(bp_a.status, 'CLOSED') != 'OPEN' THEN i.id ELSE NULL END) as oldest_arrears_invoice_id,
+              ARRAY_REMOVE(ARRAY_AGG(CASE WHEN COALESCE(bp_a.status, 'CLOSED') != 'OPEN' THEN i.id ELSE NULL END ORDER BY bp_a.year::int ASC, bp_a.month::int ASC, i.id ASC), NULL) as arrears_invoice_ids,
+              STRING_AGG(
+                CASE WHEN COALESCE(bp_a.status, 'CLOSED') != 'OPEN' THEN
+                  CASE bp_a.month::text
+                    WHEN '1' THEN 'Jan' WHEN '01' THEN 'Jan'
+                    WHEN '2' THEN 'Feb' WHEN '02' THEN 'Feb'
+                    WHEN '3' THEN 'Mar' WHEN '03' THEN 'Mar'
+                    WHEN '4' THEN 'Apr' WHEN '04' THEN 'Apr'
+                    WHEN '5' THEN 'Mei' WHEN '05' THEN 'Mei'
+                    WHEN '6' THEN 'Jun' WHEN '06' THEN 'Jun'
+                    WHEN '7' THEN 'Jul' WHEN '07' THEN 'Jul'
+                    WHEN '8' THEN 'Agt' WHEN '08' THEN 'Agt'
+                    WHEN '9' THEN 'Sep' WHEN '09' THEN 'Sep'
+                    WHEN '10' THEN 'Okt'
+                    WHEN '11' THEN 'Nov'
+                    WHEN '12' THEN 'Des'
+                    ELSE COALESCE(bp_a.name, i.billing_period_id::text)
+                  END
+                ELSE NULL END,
+                ', ' ORDER BY bp_a.year::int ASC, bp_a.month::int ASC, i.id ASC
+              ) as arrears_period_labels
+            FROM invoices i
+            LEFT JOIN billing_periods bp_a ON bp_a.id::text = i.billing_period_id::text
+            WHERE (i.connection_id = conn.id::text OR i.customer_id = c.id::text)
+              AND i.status = 'UNPAID'
           ) arr ON true
           LEFT JOIN kpspams k ON CAST(c.kpspams_id AS integer) = k.id
           WHERE c.deleted_at IS NULL
@@ -741,7 +782,12 @@ export async function onRequest(context: any) {
             WHERE (status = 'OPEN' OR status = 'open') AND CAST(kpspams_id AS integer) = $1 
             ORDER BY id DESC LIMIT 1
           `, [kpspamsId]);
-          const activeBpId = bpRows.length > 0 ? bpRows[0].id : (kpspamsId === 1 ? 6 : kpspamsId === 2 ? 12 : 18);
+          const fallbackBpRows = bpRows.length === 0 ? await sql.query(`
+            SELECT id FROM billing_periods 
+            WHERE CAST(kpspams_id AS integer) = $1 
+            ORDER BY id DESC LIMIT 1
+          `, [kpspamsId]) : [];
+          const activeBpId = bpRows.length > 0 ? bpRows[0].id : (fallbackBpRows[0]?.id || 19);
           const invNum = `INV/${new Date().toISOString().slice(0, 7).replace(/-/g, "")}/KP0${kpspamsId}/${Math.floor(1000 + Math.random() * 9000)}`;
 
           const invRes = await sql.query(`
@@ -794,10 +840,17 @@ export async function onRequest(context: any) {
           COALESCE(inv.invoice_status, 'UNPAID') as billing_status,
           inv.invoice_id,
           inv.total_amount as invoice_total,
+          COALESCE(inv.active_period_name, '') as active_period_name,
           COALESCE(arr.unpaid_months_count, 0) as unpaid_months,
           COALESCE(arr.total_arrears, 0) as total_arrears,
-          COALESCE(arr.has_october_arrears, false) as has_october_arrears,
-          arr.october_invoice_id,
+          COALESCE(arr.past_arrears_count, 0) as past_arrears_count,
+          COALESCE(arr.past_arrears_amount, 0) as past_arrears_amount,
+          COALESCE(arr.current_unpaid_amount, 0) as current_unpaid_amount,
+          COALESCE(arr.has_past_arrears, false) as has_arrears,
+          COALESCE(arr.has_past_arrears, false) as has_october_arrears,
+          arr.arrears_invoice_ids,
+          arr.arrears_period_labels,
+          arr.oldest_arrears_invoice_id as october_invoice_id,
           k.name as kpspams_name, k.code as kpspams_code
         FROM customers c
         LEFT JOIN connections conn ON c.id = CAST(conn.customer_id AS integer)
@@ -808,20 +861,46 @@ export async function onRequest(context: any) {
           ORDER BY id DESC LIMIT 1
         ) mr ON true
         LEFT JOIN LATERAL (
-          SELECT id as invoice_id, status as invoice_status, total_amount, balance_due, billing_period_id
-          FROM invoices 
-          WHERE connection_id = conn.id::text OR customer_id = c.id::text 
-          ORDER BY id DESC LIMIT 1
+          SELECT i.id as invoice_id, i.status as invoice_status, i.total_amount, i.balance_due, i.billing_period_id, bp_i.name as active_period_name
+          FROM invoices i
+          LEFT JOIN billing_periods bp_i ON bp_i.id::text = i.billing_period_id::text
+          WHERE i.connection_id = conn.id::text OR i.customer_id = c.id::text 
+          ORDER BY (CASE WHEN bp_i.status = 'OPEN' THEN 0 ELSE 1 END) ASC, i.billing_period_id::int DESC, i.id DESC LIMIT 1
         ) inv ON true
         LEFT JOIN LATERAL (
           SELECT 
             count(*)::int as unpaid_months_count,
-            COALESCE(sum(balance_due::numeric), 0) as total_arrears,
-            bool_or(billing_period_id = '6') as has_october_arrears,
-            MAX(CASE WHEN billing_period_id = '6' THEN id ELSE NULL END) as october_invoice_id
-          FROM invoices 
-          WHERE (connection_id = conn.id::text OR customer_id = c.id::text)
-            AND status = 'UNPAID'
+            COALESCE(sum(i.balance_due::numeric), 0) as total_arrears,
+            count(CASE WHEN COALESCE(bp_a.status, 'CLOSED') != 'OPEN' THEN 1 END)::int as past_arrears_count,
+            COALESCE(sum(CASE WHEN COALESCE(bp_a.status, 'CLOSED') != 'OPEN' THEN i.balance_due::numeric ELSE 0 END), 0) as past_arrears_amount,
+            COALESCE(sum(CASE WHEN bp_a.status = 'OPEN' THEN i.balance_due::numeric ELSE 0 END), 0) as current_unpaid_amount,
+            bool_or(COALESCE(bp_a.status, 'CLOSED') != 'OPEN') as has_past_arrears,
+            MIN(CASE WHEN COALESCE(bp_a.status, 'CLOSED') != 'OPEN' THEN i.id ELSE NULL END) as oldest_arrears_invoice_id,
+            ARRAY_REMOVE(ARRAY_AGG(CASE WHEN COALESCE(bp_a.status, 'CLOSED') != 'OPEN' THEN i.id ELSE NULL END ORDER BY bp_a.year::int ASC, bp_a.month::int ASC, i.id ASC), NULL) as arrears_invoice_ids,
+            STRING_AGG(
+              CASE WHEN COALESCE(bp_a.status, 'CLOSED') != 'OPEN' THEN
+                CASE bp_a.month::text
+                  WHEN '1' THEN 'Jan' WHEN '01' THEN 'Jan'
+                  WHEN '2' THEN 'Feb' WHEN '02' THEN 'Feb'
+                  WHEN '3' THEN 'Mar' WHEN '03' THEN 'Mar'
+                  WHEN '4' THEN 'Apr' WHEN '04' THEN 'Apr'
+                  WHEN '5' THEN 'Mei' WHEN '05' THEN 'Mei'
+                  WHEN '6' THEN 'Jun' WHEN '06' THEN 'Jun'
+                  WHEN '7' THEN 'Jul' WHEN '07' THEN 'Jul'
+                  WHEN '8' THEN 'Agt' WHEN '08' THEN 'Agt'
+                  WHEN '9' THEN 'Sep' WHEN '09' THEN 'Sep'
+                  WHEN '10' THEN 'Okt'
+                  WHEN '11' THEN 'Nov'
+                  WHEN '12' THEN 'Des'
+                  ELSE COALESCE(bp_a.name, i.billing_period_id::text)
+                END
+              ELSE NULL END,
+              ', ' ORDER BY bp_a.year::int ASC, bp_a.month::int ASC, i.id ASC
+            ) as arrears_period_labels
+          FROM invoices i
+          LEFT JOIN billing_periods bp_a ON bp_a.id::text = i.billing_period_id::text
+          WHERE (i.connection_id = conn.id::text OR i.customer_id = c.id::text)
+            AND i.status = 'UNPAID'
         ) arr ON true
         LEFT JOIN kpspams k ON CAST(c.kpspams_id AS integer) = k.id
         WHERE c.id = $1 AND c.deleted_at IS NULL
@@ -1160,24 +1239,38 @@ export async function onRequest(context: any) {
       let invoiceId = b.invoice_id ? Number(b.invoice_id) : null;
       const custId = b.customer_id ? b.customer_id.toString() : "";
       const connNo = b.connection_no ? b.connection_no.toString() : "";
-      const bpId = b.billing_period_id ? b.billing_period_id.toString() : "6"; // Default ke periode Oktober 2026 (ID 6)
+      const bpId = b.billing_period_id ? b.billing_period_id.toString() : "";
       const reasonCategory = (b.reason_category || "KEMARAU_AIR_MATI").trim();
       const customNotes = (b.notes || "").trim();
 
-      // Jika invoice_id belum diberikan, cari tagihan UNPAID pada periode yang ditentukan
+      // Jika invoice_id belum diberikan, cari tagihan UNPAID (sesuai periode jika diminta, atau yang paling lama menunggak)
       if (!invoiceId && (custId || connNo)) {
-        const findInv = await sql.query(`
-          SELECT inv.id, inv.invoice_number, inv.total_amount, inv.customer_id
-          FROM invoices inv
-          LEFT JOIN connections conn ON CAST(inv.connection_id AS text) = CAST(conn.id AS text)
-          WHERE (
-            ($1 != '' AND CAST(inv.customer_id AS text) = $1)
-            OR ($2 != '' AND conn.connection_no = $2)
-          )
-          AND inv.billing_period_id = $3
-          AND inv.status = 'UNPAID'
-          ORDER BY inv.id DESC LIMIT 1
-        `, [custId, connNo, bpId]);
+        const findInv = bpId
+          ? await sql.query(`
+              SELECT inv.id, inv.invoice_number, inv.total_amount, inv.customer_id
+              FROM invoices inv
+              LEFT JOIN connections conn ON CAST(inv.connection_id AS text) = CAST(conn.id AS text)
+              WHERE (
+                ($1 != '' AND CAST(inv.customer_id AS text) = $1)
+                OR ($2 != '' AND conn.connection_no = $2)
+              )
+              AND inv.billing_period_id = $3
+              AND inv.status = 'UNPAID'
+              ORDER BY inv.id DESC LIMIT 1
+            `, [custId, connNo, bpId])
+          : await sql.query(`
+              SELECT inv.id, inv.invoice_number, inv.total_amount, inv.customer_id
+              FROM invoices inv
+              LEFT JOIN connections conn ON CAST(inv.connection_id AS text) = CAST(conn.id AS text)
+              LEFT JOIN billing_periods bp ON bp.id::text = inv.billing_period_id::text
+              WHERE (
+                ($1 != '' AND CAST(inv.customer_id AS text) = $1)
+                OR ($2 != '' AND conn.connection_no = $2)
+              )
+              AND inv.status = 'UNPAID'
+              ORDER BY (CASE WHEN COALESCE(bp.status, 'CLOSED') != 'OPEN' THEN 0 ELSE 1 END) ASC, inv.billing_period_id::int ASC, inv.id ASC
+              LIMIT 1
+            `, [custId, connNo]);
 
         if (findInv.length > 0) {
           invoiceId = findInv[0].id;
@@ -1490,10 +1583,15 @@ export async function onRequest(context: any) {
         const receiptNo = `KW/${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2, "0")}/KP0${kpspamsId}/${Math.floor(1000 + Math.random() * 9000)}`;
 
         const isOnlyPayArrears = b.only_pay_arrears === true;
-        const secondaryInvId = b.secondary_invoice_id || b.october_invoice_id;
+        const secondaryInvIdsRaw: any[] = Array.isArray(b.secondary_invoice_ids)
+          ? b.secondary_invoice_ids
+          : (b.secondary_invoice_id || b.october_invoice_id ? [b.secondary_invoice_id || b.october_invoice_id] : []);
+        const secondaryInvIds = secondaryInvIdsRaw
+          .map((id) => parseInt(String(id), 10))
+          .filter((id) => Number.isFinite(id) && id > 0);
 
-        if (isOnlyPayArrears && secondaryInvId) {
-          // Hanya lunasi tunggakan periode lampau (Oktober)
+        if (isOnlyPayArrears && secondaryInvIds.length > 0) {
+          // Hanya lunasi seluruh tunggakan periode lampau (bisa 1, 2, atau lebih bulan sekaligus)
           await sql.query(`
             UPDATE invoices SET 
               status = 'PAID',
@@ -1501,24 +1599,24 @@ export async function onRequest(context: any) {
               balance_due = '0',
               paid_at = NOW(),
               updated_at = NOW()
-            WHERE id = $1
-          `, [secondaryInvId.toString()]);
-          invoiceId = secondaryInvId;
+            WHERE id = ANY($1::int[]) AND status = 'UNPAID'
+          `, [secondaryInvIds]);
+          invoiceId = secondaryInvIds[0];
         } else {
           // Lunasi invoice berjalan periode aktif
           if (invoiceId) {
             await sql.query(`
               UPDATE invoices SET 
                 status = 'PAID',
-                paid_amount = $1,
+                paid_amount = CASE WHEN $2 > 0 THEN total_amount ELSE $1 END,
                 balance_due = '0',
                 paid_at = NOW(),
                 updated_at = NOW()
-              WHERE id = $2
-            `, [amountPaid.toString(), invoiceId]);
+              WHERE id = $3
+            `, [amountPaid.toString(), secondaryInvIds.length, invoiceId]);
           }
-          // Jika memilih Bayar Lunas Semua (Tunggakan Lampau ikut dilunasi)
-          if (secondaryInvId) {
+          // Jika memilih Bayar Lunas Semua (Seluruh Tunggakan Lampau ikut dilunasi)
+          if (secondaryInvIds.length > 0) {
             await sql.query(`
               UPDATE invoices SET 
                 status = 'PAID',
@@ -1526,8 +1624,8 @@ export async function onRequest(context: any) {
                 balance_due = '0',
                 paid_at = NOW(),
                 updated_at = NOW()
-              WHERE id = $1
-            `, [secondaryInvId.toString()]);
+              WHERE id = ANY($1::int[]) AND status = 'UNPAID'
+            `, [secondaryInvIds]);
           }
         }
 
@@ -2051,29 +2149,33 @@ export async function onRequest(context: any) {
       let custQuery = "SELECT count(*)::int as count FROM customers WHERE (status = 'ACTIVE' OR status = 'active') AND deleted_at IS NULL";
       let invQuery = `
         SELECT 
-          COALESCE(sum(CAST(total_amount AS numeric)), 0)::numeric as total_billed,
-          COALESCE(sum(CASE WHEN status ILIKE 'paid' THEN CAST(total_amount AS numeric) ELSE 0 END), 0)::numeric as total_collected,
-          COALESCE(sum(CASE WHEN status ILIKE 'unpaid' THEN CAST(total_amount AS numeric) ELSE 0 END), 0)::numeric as total_unpaid,
-          count(CASE WHEN status ILIKE 'unpaid' THEN 1 END)::int as unpaid_count,
-          COALESCE(sum(CASE WHEN status ILIKE 'waived' THEN CAST(total_amount AS numeric) ELSE 0 END), 0)::numeric as total_waived,
-          count(CASE WHEN status ILIKE 'waived' THEN 1 END)::int as waived_count,
-          COALESCE(sum(CASE WHEN status ILIKE 'unpaid' AND billing_period_id = '6' THEN CAST(balance_due AS numeric) ELSE 0 END), 0)::numeric as october_arrears_amount,
-          count(CASE WHEN status ILIKE 'unpaid' AND billing_period_id = '6' THEN 1 END)::int as october_arrears_count,
-          COALESCE(sum(CASE WHEN status ILIKE 'paid' AND billing_period_id = '6' THEN CAST(total_amount AS numeric) ELSE 0 END), 0)::numeric as october_collected_amount,
-          count(CASE WHEN status ILIKE 'paid' AND billing_period_id = '6' THEN 1 END)::int as october_paid_count,
-          COALESCE(sum(CASE WHEN billing_period_id != '6' THEN CAST(total_amount AS numeric) ELSE 0 END), 0)::numeric as november_billed_amount,
-          COALESCE(sum(CASE WHEN status ILIKE 'paid' AND billing_period_id != '6' THEN CAST(total_amount AS numeric) ELSE 0 END), 0)::numeric as november_collected_amount,
-          count(CASE WHEN status ILIKE 'paid' AND billing_period_id != '6' THEN 1 END)::int as november_paid_count,
-          COALESCE(sum(CASE WHEN status ILIKE 'unpaid' AND billing_period_id != '6' THEN CAST(balance_due AS numeric) ELSE 0 END), 0)::numeric as november_current_amount,
-          count(CASE WHEN status ILIKE 'unpaid' AND billing_period_id != '6' THEN 1 END)::int as november_current_count
-        FROM invoices
+          COALESCE(sum(CAST(i.total_amount AS numeric)), 0)::numeric as total_billed,
+          COALESCE(sum(CASE WHEN i.status ILIKE 'paid' THEN CAST(i.total_amount AS numeric) ELSE 0 END), 0)::numeric as total_collected,
+          count(CASE WHEN i.status ILIKE 'paid' THEN 1 END)::int as total_paid_count,
+          COALESCE(sum(CASE WHEN i.status ILIKE 'unpaid' THEN CAST(i.balance_due AS numeric) ELSE 0 END), 0)::numeric as total_unpaid,
+          count(CASE WHEN i.status ILIKE 'unpaid' THEN 1 END)::int as unpaid_count,
+          COALESCE(sum(CASE WHEN i.status ILIKE 'waived' THEN CAST(i.total_amount AS numeric) ELSE 0 END), 0)::numeric as total_waived,
+          count(CASE WHEN i.status ILIKE 'waived' THEN 1 END)::int as waived_count,
+          COALESCE(sum(CASE WHEN i.status ILIKE 'unpaid' AND COALESCE(bp.status, 'CLOSED') != 'OPEN' THEN CAST(i.balance_due AS numeric) ELSE 0 END), 0)::numeric as past_arrears_amount,
+          count(CASE WHEN i.status ILIKE 'unpaid' AND COALESCE(bp.status, 'CLOSED') != 'OPEN' THEN 1 END)::int as past_arrears_invoices_count,
+          count(DISTINCT CASE WHEN i.status ILIKE 'unpaid' AND COALESCE(bp.status, 'CLOSED') != 'OPEN' THEN i.customer_id ELSE NULL END)::int as past_arrears_customers_count,
+          COALESCE(sum(CASE WHEN i.status ILIKE 'paid' AND COALESCE(bp.status, 'CLOSED') != 'OPEN' THEN CAST(i.total_amount AS numeric) ELSE 0 END), 0)::numeric as past_collected_amount,
+          count(CASE WHEN i.status ILIKE 'paid' AND COALESCE(bp.status, 'CLOSED') != 'OPEN' THEN 1 END)::int as past_paid_count,
+          COALESCE(sum(CASE WHEN bp.status = 'OPEN' THEN CAST(i.total_amount AS numeric) ELSE 0 END), 0)::numeric as current_billed_amount,
+          count(CASE WHEN bp.status = 'OPEN' AND i.status NOT ILIKE 'waived' THEN 1 END)::int as current_billable_count,
+          COALESCE(sum(CASE WHEN i.status ILIKE 'paid' AND bp.status = 'OPEN' THEN CAST(i.total_amount AS numeric) ELSE 0 END), 0)::numeric as current_collected_amount,
+          count(CASE WHEN i.status ILIKE 'paid' AND bp.status = 'OPEN' THEN 1 END)::int as current_paid_count,
+          COALESCE(sum(CASE WHEN i.status ILIKE 'unpaid' AND bp.status = 'OPEN' THEN CAST(i.balance_due AS numeric) ELSE 0 END), 0)::numeric as current_unpaid_amount,
+          count(CASE WHEN i.status ILIKE 'unpaid' AND bp.status = 'OPEN' THEN 1 END)::int as current_unpaid_count
+        FROM invoices i
+        LEFT JOIN billing_periods bp ON bp.id::text = i.billing_period_id::text
       `;
       let cashQuery = "SELECT COALESCE(SUM(CAST(current_balance AS numeric)), 0) as balance FROM cash_accounts WHERE is_active = '1'";
       const queryParams: any[] = [];
       const cashParams: any[] = [];
       if (kId) {
         custQuery += " AND CAST(kpspams_id AS integer) = $1";
-        invQuery += " WHERE CAST(kpspams_id AS integer) = $1";
+        invQuery += " WHERE CAST(i.kpspams_id AS integer) = $1";
         cashQuery += " AND CAST(kpspams_id AS integer) = $1";
         queryParams.push(kId);
         cashParams.push(kId);
@@ -2083,7 +2185,7 @@ export async function onRequest(context: any) {
         SELECT COALESCE(sum(CAST(mr.usage_m3 AS numeric)), 0)::numeric as total_usage 
         FROM meter_readings mr
         LEFT JOIN billing_periods bp ON mr.billing_period_id::text = bp.id::text
-        WHERE (bp.status = 'OPEN' OR mr.billing_period_id = '6')
+        WHERE bp.status = 'OPEN'
       `;
       const meterParams: any[] = [];
       if (kId) {
@@ -2324,25 +2426,33 @@ export async function onRequest(context: any) {
             total_billed: billed,
             total_collected: collected,
             all_time_collected: collected,
-            all_time_paid_count: (Number(invStats[0]?.october_paid_count) || 218) + (Number(invStats[0]?.november_paid_count) || 0),
-            november_billed_amount: Number(invStats[0]?.november_billed_amount) || 2930000,
-            november_paid_amount: Number(invStats[0]?.november_collected_amount) || 0,
-            november_paid_count: Number(invStats[0]?.november_paid_count) || 0,
-            november_collection_rate: (Number(invStats[0]?.november_billed_amount) || 2930000) > 0 
-              ? Number((((Number(invStats[0]?.november_collected_amount) || 0) / (Number(invStats[0]?.november_billed_amount) || 2930000)) * 100).toFixed(1))
+            all_time_paid_count: Number(invStats[0]?.total_paid_count) || 0,
+            current_period_name: periodLabel,
+            current_billed_amount: Number(invStats[0]?.current_billed_amount) || 0,
+            current_billable_count: Number(invStats[0]?.current_billable_count) || 0,
+            current_paid_amount: Number(invStats[0]?.current_collected_amount) || 0,
+            current_paid_count: Number(invStats[0]?.current_paid_count) || 0,
+            current_unpaid_amount: Number(invStats[0]?.current_unpaid_amount) || 0,
+            current_unpaid_count: Number(invStats[0]?.current_unpaid_count) || 0,
+            november_billed_amount: Number(invStats[0]?.current_billed_amount) || 0,
+            november_paid_amount: Number(invStats[0]?.current_collected_amount) || 0,
+            november_paid_count: Number(invStats[0]?.current_paid_count) || 0,
+            november_collection_rate: (Number(invStats[0]?.current_billed_amount) || 0) > 0 
+              ? Number((((Number(invStats[0]?.current_collected_amount) || 0) / (Number(invStats[0]?.current_billed_amount) || 1)) * 100).toFixed(1))
               : 0,
-            october_paid_amount: Number(invStats[0]?.october_collected_amount) || 2180000,
-            october_paid_count: Number(invStats[0]?.october_paid_count) || 218,
+            october_paid_amount: Number(invStats[0]?.past_collected_amount) || 0,
+            october_paid_count: Number(invStats[0]?.past_paid_count) || 0,
             total_expenses: Number(expenseRes[0]?.total_expenses) || 0,
             maintenance_expenses: Number(expenseRes[0]?.maintenance_expenses) || 0,
             atk_expenses: Number(expenseRes[0]?.atk_expenses) || 0,
             other_expenses: Number(expenseRes[0]?.other_expenses) || 0,
-            total_arrears: Number(invStats[0]?.october_arrears_amount) || 540000,
-            arrears_count: Number(invStats[0]?.october_arrears_count) || 54,
-            november_current_amount: Number(invStats[0]?.november_current_amount) || 2920000,
-            november_current_count: Number(invStats[0]?.november_current_count) || 292,
+            total_arrears: Number(invStats[0]?.past_arrears_amount) || 0,
+            arrears_count: Number(invStats[0]?.past_arrears_customers_count) || 0,
+            arrears_invoices_count: Number(invStats[0]?.past_arrears_invoices_count) || 0,
+            november_current_amount: Number(invStats[0]?.current_unpaid_amount) || 0,
+            november_current_count: Number(invStats[0]?.current_unpaid_count) || 0,
             total_unpaid_all_time: arrears,
-            unpaid_count_all_time: Number(invStats[0]?.unpaid_count) || 346,
+            unpaid_count_all_time: Number(invStats[0]?.unpaid_count) || 0,
             total_waived: Number(invStats[0]?.total_waived) || 0,
             waived_count: Number(invStats[0]?.waived_count) || 0,
             collection_rate_percent: rate,
@@ -2671,7 +2781,7 @@ export async function onRequest(context: any) {
             COALESCE(sum(CAST(mr.usage_m3 AS numeric)), 0)::numeric as usage_m3
           FROM meter_readings mr
           LEFT JOIN billing_periods bp ON mr.billing_period_id::text = bp.id::text
-          WHERE (bp.status = 'OPEN' OR mr.billing_period_id = '6')
+          WHERE bp.status = 'OPEN'
           GROUP BY CAST(mr.kpspams_id AS integer)
         `),
         sql.query(`
@@ -2708,9 +2818,7 @@ export async function onRequest(context: any) {
             count(*)::int as total_invoices
           FROM invoices inv
           LEFT JOIN billing_periods bp ON inv.billing_period_id::text = bp.id::text
-          WHERE bp.status = 'OPEN' 
-             OR inv.billing_period_id = (SELECT id::text FROM billing_periods WHERE status = 'OPEN' ORDER BY id DESC LIMIT 1)
-             OR inv.billing_period_id = (SELECT id::text FROM billing_periods ORDER BY id DESC LIMIT 1)
+          WHERE bp.status = 'OPEN'
           GROUP BY bp.name
           ORDER BY bp.name DESC
           LIMIT 1
@@ -2718,12 +2826,12 @@ export async function onRequest(context: any) {
       ]);
 
       const activeBilling = billingRows?.[0] || null;
-      const cleanPeriodName = (activeBilling?.period_name || 'Oktober 2026').replace(/^Periode\s+/i, '');
-      const totalBilled = Number(activeBilling?.total_billed || 860000);
-      const totalCollected = Number(activeBilling?.total_collected || 850000);
-      const paidCount = Number(activeBilling?.paid_count || 85);
-      const totalInvoices = Number(activeBilling?.total_invoices || 86);
-      const collectionRate = totalBilled > 0 ? Number(((totalCollected / totalBilled) * 100).toFixed(1)) : 98.8;
+      const cleanPeriodName = (activeBilling?.period_name || 'Periode Berjalan').replace(/^Periode\s+/i, '');
+      const totalBilled = Number(activeBilling?.total_billed || 0);
+      const totalCollected = Number(activeBilling?.total_collected || 0);
+      const paidCount = Number(activeBilling?.paid_count || 0);
+      const totalInvoices = Number(activeBilling?.total_invoices || 0);
+      const collectionRate = totalBilled > 0 ? Number(((totalCollected / totalBilled) * 100).toFixed(1)) : 0;
 
       const cashMap: Record<number, number> = {};
       cashRows.forEach((r: any) => {

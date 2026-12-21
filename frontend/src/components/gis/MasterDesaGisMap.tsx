@@ -268,10 +268,10 @@ export function MasterDesaGisMap({
           "></div>
         `;
       } else if (cust.hasOctoberArrears) {
-        // 🔴 Pin Merah Pekat Berdenyut: Tunggakan Riil dari Bulan Oktober (2 Bulan Belum Bayar)
+        // 🔴 Pin Merah Pekat Berdenyut: Tunggakan Riil Periode Sebelumnya
         pinColor = "#dc2626";
         pinType = "OCTOBER_ARREARS";
-        pinSymbol = "!2";
+        pinSymbol = `!${cust.unpaidMonths || 2}`;
         pulseRing = `
           <div style="
             position: absolute;
@@ -282,10 +282,10 @@ export function MasterDesaGisMap({
           "></div>
         `;
       } else if (cust.billingStatus === "UNPAID") {
-        // 🔵 Pin Biru Langit: Tagihan Normal Berjalan November (Oktober Sudah Lunas)
+        // 🔵 Pin Biru Langit: Tagihan Normal Berjalan (Periode Lalu Sudah Lunas)
         pinColor = "#0284c7";
         pinType = "NOVEMBER_CURRENT";
-        pinSymbol = "Nov";
+        pinSymbol = "Bln";
       }
 
       const customerIcon = L.divIcon({
@@ -351,9 +351,9 @@ export function MasterDesaGisMap({
         : pinType === "COMPLAINT"
         ? `🟡 Gangguan: ${cust.activeComplaint?.category.replace(/_/g, " ")}`
         : pinType === "OCTOBER_ARREARS"
-        ? `🔴 Menunggak Okt & Nov (Total: Rp ${(cust.totalArrears || 20000).toLocaleString("id-ID")})`
+        ? `🔴 Menunggak ${cust.unpaidMonths || 2} Bln (${cust.arrearsPeriodLabels || "Lalu"} • Total: Rp ${(cust.totalArrears || 20000).toLocaleString("id-ID")})`
         : pinType === "NOVEMBER_CURRENT"
-        ? "🔵 Berjalan November (Rp 10.000 • Jth Tempo 20 Nov)"
+        ? `🔵 Berjalan ${cust.activePeriodName?.replace(/^Periode\s+/i, "") || ""} (Rp 10.000)`
         : "🟢 Lunas & Meter Normal";
 
       marker.bindTooltip(
@@ -474,14 +474,14 @@ export function MasterDesaGisMap({
         body: JSON.stringify({
           customer_id: activeCustomer.id,
           connection_no: activeCustomer.connectionNo,
-          billing_period_id: "6", // Periode Oktober 2026
+          invoice_id: activeCustomer.octoberInvoiceId || undefined,
           reason_category: waiveReason,
           notes: waiveNotes,
         }),
       });
 
       if (res?.status === "success") {
-        alert(`Sukses: Tagihan Oktober untuk ${activeCustomer.name} berhasil diputihkan (Rp 0).`);
+        alert(`Sukses: Tagihan tunggakan untuk ${activeCustomer.name} berhasil diputihkan (Rp 0).`);
         setWaiveModalOpen(false);
         setWaiveNotes("");
         // Update state lokal active customer langsung di drawer
@@ -549,10 +549,10 @@ export function MasterDesaGisMap({
               title="Filter 75 warga yang menunggak tagihan bulan Oktober 2026"
             >
               <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse"></span>
-              <span>Tunggakan Okt ({spatialMetrics.octoberArrearsCount})</span>
+              <span>Menunggak ({spatialMetrics.octoberArrearsCount})</span>
             </button>
 
-            {/* 🔵 Pin Biru: Tagihan Berjalan November */}
+            {/* 🔵 Pin Biru: Tagihan Berjalan */}
             <button
               type="button"
               onClick={() => setFilterLayer(filterLayer === "NOVEMBER_CURRENT" ? "ALL" : "NOVEMBER_CURRENT")}
@@ -561,10 +561,10 @@ export function MasterDesaGisMap({
                   ? "bg-sky-600 border-sky-600 text-white shadow-xs"
                   : "bg-sky-50 border-sky-200/80 text-sky-800 hover:bg-sky-100/70"
               }`}
-              title="Filter warga yang Oktobernya sudah lunas, hanya tagihan November berjalan (Jatuh tempo 20 Nov)"
+              title="Filter warga yang periode lalunya sudah lunas, hanya tagihan periode berjalan"
             >
               <span className="w-2.5 h-2.5 rounded-full bg-sky-500"></span>
-              <span>Berjalan Nov ({spatialMetrics.novemberCurrentCount})</span>
+              <span>Berjalan ({spatialMetrics.novemberCurrentCount})</span>
             </button>
 
             {/* 🟢 Pin Hijau: Lunas */}
@@ -867,11 +867,11 @@ export function MasterDesaGisMap({
               <div className="flex flex-wrap items-center gap-1.5">
                 {activeCustomer.hasOctoberArrears ? (
                   <Badge variant="danger" size="sm" className="font-bold text-[10px] bg-rose-700 text-white animate-pulse">
-                    🔴 Menunggak Okt &amp; Nov ({activeCustomer.unpaidMonths || 2} Bln)
+                    🔴 Menunggak {activeCustomer.unpaidMonths || 2} Bln ({activeCustomer.arrearsPeriodLabels || "Lalu"})
                   </Badge>
                 ) : activeCustomer.billingStatus === "UNPAID" ? (
                   <Badge variant="info" size="sm" className="font-bold text-[10px] bg-sky-100 text-sky-800 border-sky-300">
-                    🔵 Berjalan Nov (1 Bln)
+                    🔵 Berjalan (1 Bln)
                   </Badge>
                 ) : (
                   <Badge variant="success" size="sm" className="font-bold text-[10px]">
@@ -904,14 +904,14 @@ export function MasterDesaGisMap({
                   <div className="flex items-center justify-between font-bold text-xs text-rose-800">
                     <span className="flex items-center space-x-1.5">
                       <AlertCircle className="w-4 h-4 text-rose-600" />
-                      <span>Tunggakan Rekening Oktober 2026</span>
+                      <span>Tunggakan Periode Lalu</span>
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-rose-200/80 text-rose-900 text-[10px] font-black">
                       {activeCustomer.unpaidMonths || 2} Bulan Belum Bayar
                     </span>
                   </div>
                   <p className="text-[11px] text-rose-700 leading-relaxed">
-                    Warga ini belum melunasi tagihan Oktober (Rp 10.000) dan telah terbit tagihan November (Rp 10.000). Total: <strong>Rp {(activeCustomer.totalArrears || 20000).toLocaleString("id-ID")}</strong>.
+                    Warga ini memiliki tunggakan periode <strong>{activeCustomer.arrearsPeriodLabels || "sebelumnya"}</strong> (Rp {(activeCustomer.pastArrearsAmount || 10000).toLocaleString("id-ID")}) dan tagihan berjalan. Total: <strong>Rp {(activeCustomer.totalArrears || 20000).toLocaleString("id-ID")}</strong>.
                   </p>
                   <button
                     type="button"
@@ -923,7 +923,7 @@ export function MasterDesaGisMap({
                     className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 text-white font-extrabold text-xs shadow-xs transition flex items-center justify-center space-x-1.5 active:scale-95"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>✨ Putihkan Tagihan Oktober (Kompensasi)</span>
+                    <span>✨ Putihkan Tunggakan Terlama (Kompensasi)</span>
                   </button>
                 </div>
               )}
@@ -1047,7 +1047,7 @@ export function MasterDesaGisMap({
         <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs flex items-center justify-between">
           <div>
             <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-              🔴 Tunggakan Riil Oktober
+              🔴 Tunggakan Periode Lalu
             </span>
             <div className="text-xl font-black text-rose-600 mt-0.5">
               {spatialMetrics.octoberArrearsCount} SR
@@ -1059,7 +1059,7 @@ export function MasterDesaGisMap({
         <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs flex items-center justify-between">
           <div>
             <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-              🔵 Berjalan November
+              🔵 Berjalan Periode Aktif
             </span>
             <div className="text-xl font-black text-sky-600 mt-0.5">
               {spatialMetrics.novemberCurrentCount} SR

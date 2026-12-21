@@ -63,7 +63,14 @@ const mapApiCustomerToDemo = (item: any): DemoCustomer => {
       return rawLng;
     })(),
     billingStatus: item.billing_status || "UNPAID",
-    hasOctoberArrears: Boolean(item.has_october_arrears),
+    hasOctoberArrears: Boolean(item.has_arrears ?? item.has_october_arrears),
+    hasArrears: Boolean(item.has_arrears ?? item.has_october_arrears),
+    pastArrearsCount: Number(item.past_arrears_count || 0),
+    pastArrearsAmount: Number(item.past_arrears_amount || 0),
+    currentUnpaidAmount: Number(item.current_unpaid_amount || 0),
+    arrearsInvoiceIds: Array.isArray(item.arrears_invoice_ids) ? item.arrears_invoice_ids.map(Number) : [],
+    arrearsPeriodLabels: item.arrears_period_labels || "",
+    activePeriodName: item.active_period_name || "",
     unpaidMonths: Number(item.unpaid_months || (item.billing_status === "UNPAID" ? 1 : 0)),
     totalArrears: Number(item.total_arrears || (item.billing_status === "UNPAID" ? 10000 : 0)),
     octoberInvoiceId: item.october_invoice_id ? Number(item.october_invoice_id) : null,
@@ -266,7 +273,7 @@ function PenagihanLapanganContent() {
   const broadcastList: BroadcastCustomer[] = availableCustomers.map((c) => {
     const inv = unpaidInvoices[c.connectionNo] || unpaidInvoices[`CUST_${c.id}`];
     const kId = Number(c.kpspamsId) || 1;
-    const activePeriodName = activePeriods[kId]?.name || "Periode November 2026";
+    const activePeriodName = activePeriods[kId]?.name || "Periode Berjalan";
     return {
       id: c.id,
       name: c.name,
@@ -277,7 +284,7 @@ function PenagihanLapanganContent() {
       billingStatus: c.billingStatus,
       totalAmount: inv?.total_amount ? Number(inv.total_amount) : 10000,
       periodName: inv?.period_name || activePeriodName,
-      dueDate: inv?.due_date ? new Date(inv.due_date).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }) : "20 November 2026",
+      dueDate: inv?.due_date ? new Date(inv.due_date).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }) : "tanggal 20 bulan berjalan",
     };
   });
 
@@ -357,10 +364,17 @@ function PenagihanLapanganContent() {
       }
     : rawBillCalc;
 
-  // Tunggakan Periode Lalu (Oktober 2026 dsb)
-  const hasArrears = Boolean(selectedCustomer.hasOctoberArrears);
+  // Tunggakan Periode Lalu (Dinamis: bisa 1, 2, atau lebih bulan)
+  const hasArrears = Boolean(selectedCustomer.hasArrears ?? selectedCustomer.hasOctoberArrears);
   const custTotalArrears = Number(selectedCustomer.totalArrears) || 0;
-  const arrearsAmount = hasArrears ? (custTotalArrears > 10000 ? custTotalArrears - 10000 : 10000) : 0;
+  const pastArrearsCount = Number(selectedCustomer.pastArrearsCount) || (hasArrears ? Math.max(1, (selectedCustomer.unpaidMonths || 2) - 1) : 0);
+  const pastPeriodLabel = selectedCustomer.arrearsPeriodLabels || "Periode Lalu";
+  const activePeriodShort = (selectedCustomer.activePeriodName || activePeriods[selectedCustomer.kpspamsId || 1]?.name || "Berjalan").replace(/^Periode\s+/i, "");
+  const arrearsAmount = hasArrears
+    ? (Number(selectedCustomer.pastArrearsAmount) > 0
+        ? Number(selectedCustomer.pastArrearsAmount)
+        : (custTotalArrears > 10000 ? custTotalArrears - 10000 : 10000))
+    : 0;
   const currentBillAmount = billCalc.totalAmount;
 
   // Opsi Cakupan Pembayaran Saat Menagih (ALL = Lunas Semua, ARREARS_ONLY = Hanya Tunggakan, CURRENT_ONLY = Hanya Berjalan)
@@ -480,10 +494,17 @@ function PenagihanLapanganContent() {
       // 2. Eksekusi Pembayaran Kasir Atomik ke Backend API (Database Neon PostgreSQL)
       const isOnlyPayArrears = hasArrears && paymentScope === "ARREARS_ONLY";
       const isPayBoth = hasArrears && paymentScope === "ALL";
+      const allPastInvoiceIds =
+        selectedCustomer.arrearsInvoiceIds && selectedCustomer.arrearsInvoiceIds.length > 0
+          ? selectedCustomer.arrearsInvoiceIds
+          : selectedCustomer.octoberInvoiceId
+          ? [selectedCustomer.octoberInvoiceId]
+          : [];
 
       const paymentPayload = {
-        invoice_id: isOnlyPayArrears ? selectedCustomer.octoberInvoiceId : (targetInvoiceId || undefined),
-        secondary_invoice_id: isPayBoth ? selectedCustomer.octoberInvoiceId : undefined,
+        invoice_id: isOnlyPayArrears ? allPastInvoiceIds[0] : (targetInvoiceId || undefined),
+        secondary_invoice_id: isPayBoth ? allPastInvoiceIds[0] : undefined,
+        secondary_invoice_ids: (isPayBoth || isOnlyPayArrears) ? allPastInvoiceIds : undefined,
         only_pay_arrears: isOnlyPayArrears,
         customer_id: selectedCustomer.id,
         connection_id: connectionId,
@@ -520,11 +541,21 @@ function PenagihanLapanganContent() {
 
     if (paymentScope === "ALL") {
       selectedCustomer.hasOctoberArrears = false;
+      selectedCustomer.hasArrears = false;
+      selectedCustomer.pastArrearsCount = 0;
+      selectedCustomer.pastArrearsAmount = 0;
+      selectedCustomer.arrearsInvoiceIds = [];
+      selectedCustomer.arrearsPeriodLabels = "";
       selectedCustomer.billingStatus = "PAID";
       selectedCustomer.totalArrears = 0;
       selectedCustomer.unpaidMonths = 0;
     } else if (paymentScope === "ARREARS_ONLY") {
       selectedCustomer.hasOctoberArrears = false;
+      selectedCustomer.hasArrears = false;
+      selectedCustomer.pastArrearsCount = 0;
+      selectedCustomer.pastArrearsAmount = 0;
+      selectedCustomer.arrearsInvoiceIds = [];
+      selectedCustomer.arrearsPeriodLabels = "";
       selectedCustomer.billingStatus = "UNPAID";
       selectedCustomer.totalArrears = currentBillAmount;
       selectedCustomer.unpaidMonths = 1;
@@ -532,7 +563,7 @@ function PenagihanLapanganContent() {
       // CURRENT_ONLY
       selectedCustomer.billingStatus = "PAID";
       selectedCustomer.totalArrears = arrearsAmount;
-      selectedCustomer.unpaidMonths = 1;
+      selectedCustomer.unpaidMonths = pastArrearsCount;
     }
 
     const updatedCustList = customers.map((c) =>
@@ -542,6 +573,11 @@ function PenagihanLapanganContent() {
             lastReading: currentNum,
             billingStatus: selectedCustomer.billingStatus,
             hasOctoberArrears: selectedCustomer.hasOctoberArrears,
+            hasArrears: selectedCustomer.hasArrears,
+            pastArrearsCount: selectedCustomer.pastArrearsCount,
+            pastArrearsAmount: selectedCustomer.pastArrearsAmount,
+            arrearsInvoiceIds: selectedCustomer.arrearsInvoiceIds,
+            arrearsPeriodLabels: selectedCustomer.arrearsPeriodLabels,
             totalArrears: selectedCustomer.totalArrears,
             unpaidMonths: selectedCustomer.unpaidMonths,
             phone: customerPhone,
@@ -650,14 +686,14 @@ function PenagihanLapanganContent() {
       rincianText =
         `Stand Lalu    : ${previousReading.toFixed(2)} m³\n` +
         `Stand Kini    : ${currentNum.toFixed(2)} m³\n` +
-        `Pemakaian Nov : ${usageM3.toFixed(2)} m³ (Rp ${currentBillAmount.toLocaleString("id-ID")})\n` +
-        `Tunggakan Okt : Rp ${arrearsAmount.toLocaleString("id-ID")} (LUNAS)\n` +
+        `Berjalan (${activePeriodShort}): ${usageM3.toFixed(2)} m³ (Rp ${currentBillAmount.toLocaleString("id-ID")})\n` +
+        `Tunggakan (${pastPeriodLabel}): Rp ${arrearsAmount.toLocaleString("id-ID")} (LUNAS)\n` +
         `Keterangan    : *Pelunasan Tunggakan & Tagihan Berjalan*\n`;
     } else if (isPayArrearsOnly) {
       rincianText =
-        `Keterangan    : *Pelunasan Khusus Tunggakan Oktober 2026*\n` +
+        `Keterangan    : *Pelunasan Khusus Tunggakan (${pastPeriodLabel})*\n` +
         `Nominal       : Rp ${arrearsAmount.toLocaleString("id-ID")}\n` +
-        `Catatan       : Tagihan berjalan periode November akan ditagihkan berikutnya.\n`;
+        `Catatan       : Tagihan berjalan (${activePeriodShort}) akan ditagihkan berikutnya.\n`;
     }
 
     return encodeURIComponent(
@@ -914,7 +950,7 @@ function PenagihanLapanganContent() {
                                   size="sm"
                                   className="text-[9px] px-1.5 py-0"
                                 >
-                                  {isPaid ? "✓ Lunas" : cust.hasOctoberArrears ? "🔴 Menunggak Okt" : "🔵 Berjalan Nov"}
+                                  {isPaid ? "✓ Lunas" : cust.hasOctoberArrears ? `🔴 Menunggak ${cust.unpaidMonths || 2} Bln` : "🔵 Berjalan"}
                                 </Badge>
                               </div>
                               <div className="text-[10px] text-slate-500 font-mono mt-0.5">
@@ -940,7 +976,7 @@ function PenagihanLapanganContent() {
                                   const kName = cust.kpspamsName || "KPSPAMS Lemo Baru";
                                   const amount = (cust.totalArrears || (cust.hasOctoberArrears ? 20000 : 10000)).toLocaleString("id-ID");
                                   const text = encodeURIComponent(
-                                    `Yth. Bpk/Ibu ${cust.name}, tagihan air bersih ${kName} periode November 2026 sebesar Rp ${amount},- telah terbit. Jatuh tempo: 20 November. Cek rincian di: sikpspams-kuajang.pages.dev/portal?sr=${cust.connectionNo}`
+                                    `Yth. Bpk/Ibu ${cust.name}, tagihan air bersih ${kName} (${cust.activePeriodName || "periode berjalan"}) sebesar Rp ${amount},- telah terbit. Cek rincian di: sikpspams-kuajang.pages.dev/portal?sr=${cust.connectionNo}`
                                   );
                                   window.open(`https://wa.me/${clean}?text=${text}`, "_blank");
                                 }}
@@ -978,8 +1014,8 @@ function PenagihanLapanganContent() {
                     {selectedCustomer.billingStatus === "PAID"
                       ? "✓ Lunas"
                       : selectedCustomer.hasOctoberArrears
-                      ? "🔴 Menunggak Okt & Nov (2 Bln)"
-                      : "🔵 Berjalan Nov (1 Bln)"}
+                      ? `🔴 Menunggak ${selectedCustomer.unpaidMonths || 2} Bln (${selectedCustomer.arrearsPeriodLabels || "Lalu"})`
+                      : `🔵 Berjalan ${activePeriodShort} (1 Bln)`}
                   </Badge>
                 </div>
                 <Badge variant="brand" size="sm" className="whitespace-nowrap font-mono font-bold">
@@ -1021,11 +1057,11 @@ function PenagihanLapanganContent() {
                         onClick={() => {
                           const clean = selectedCustomer.phone?.replace(/^0/, "62").replace(/\D/g, "");
                           const kName = selectedCustomer.kpspamsName || "KPSPAMS Lemo Baru";
-                          const hasOktArrears = (selectedCustomer as any).hasOctoberArrears;
+                          const hasOktArrears = Boolean(selectedCustomer.hasArrears ?? selectedCustomer.hasOctoberArrears);
                           const text = encodeURIComponent(
                             hasOktArrears
-                              ? `Yth. Bpk/Ibu ${selectedCustomer.name}, tagihan air bersih ${kName} terdapat tunggakan Oktober 2026 dan tagihan berjalan November 2026. Total: Rp ${((selectedCustomer as any).totalArrears || 20000).toLocaleString("id-ID")},-. Cek rincian di: sikpspams-kuajang.pages.dev/portal?sr=${selectedCustomer.connectionNo}`
-                              : `Yth. Bpk/Ibu ${selectedCustomer.name}, tagihan air bersih ${kName} periode November 2026 sebesar Rp 10.000,- telah terbit. Jatuh tempo: 20 November 2026. Cek rincian di: sikpspams-kuajang.pages.dev/portal?sr=${selectedCustomer.connectionNo}`
+                              ? `Yth. Bpk/Ibu ${selectedCustomer.name}, tagihan air bersih ${kName} terdapat tunggakan (${selectedCustomer.arrearsPeriodLabels || "periode lalu"}) dan tagihan berjalan ${activePeriodShort}. Total: Rp ${(selectedCustomer.totalArrears || 20000).toLocaleString("id-ID")},-. Cek rincian di: sikpspams-kuajang.pages.dev/portal?sr=${selectedCustomer.connectionNo}`
+                              : `Yth. Bpk/Ibu ${selectedCustomer.name}, tagihan air bersih ${kName} ${activePeriodShort} sebesar Rp 10.000,- telah terbit. Cek rincian di: sikpspams-kuajang.pages.dev/portal?sr=${selectedCustomer.connectionNo}`
                           );
                           window.open(`https://wa.me/${clean}?text=${text}`, "_blank");
                         }}
@@ -1288,7 +1324,7 @@ function PenagihanLapanganContent() {
                     <span className="font-extrabold text-slate-900 text-xs block">TOTAL YANG HARUS DIBAYAR:</span>
                     {hasArrears && (
                       <span className="text-[10px] text-slate-500">
-                        (Akumulasi Tagihan Berjalan Nov + Tunggakan Okt)
+                        (Akumulasi Berjalan {activePeriodShort} + Tunggakan {pastPeriodLabel})
                       </span>
                     )}
                   </div>
@@ -1419,7 +1455,9 @@ function PenagihanLapanganContent() {
                     <span className="text-base font-black text-emerald-700 mt-1 font-tabular">
                       Rp {(currentBillAmount + arrearsAmount).toLocaleString("id-ID")}
                     </span>
-                    <span className="text-[10px] text-slate-500 mt-0.5">Tunggakan Okt + Berjalan Nov</span>
+                    <span className="text-[10px] text-slate-500 mt-0.5">
+                      Tunggakan ({pastPeriodLabel}) + Berjalan
+                    </span>
                   </button>
 
                   <button
@@ -1435,13 +1473,13 @@ function PenagihanLapanganContent() {
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-extrabold text-slate-900">Hanya Tunggakan Okt</span>
+                      <span className="text-[11px] font-extrabold text-slate-900">Hanya Tunggakan ({pastArrearsCount} Bln)</span>
                       {paymentScope === "ARREARS_ONLY" && <CheckCircle2 className="w-4 h-4 text-amber-600" />}
                     </div>
                     <span className="text-base font-black text-amber-700 mt-1 font-tabular">
                       Rp {arrearsAmount.toLocaleString("id-ID")}
                     </span>
-                    <span className="text-[10px] text-slate-500 mt-0.5">Tagihan Nov ditagih nanti</span>
+                    <span className="text-[10px] text-slate-500 mt-0.5">{pastPeriodLabel} (berjalan nanti)</span>
                   </button>
 
                   <button
@@ -1457,13 +1495,13 @@ function PenagihanLapanganContent() {
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-extrabold text-slate-900">Hanya Berjalan Nov</span>
+                      <span className="text-[11px] font-extrabold text-slate-900">Hanya Berjalan ({activePeriodShort})</span>
                       {paymentScope === "CURRENT_ONLY" && <CheckCircle2 className="w-4 h-4 text-sky-600" />}
                     </div>
                     <span className="text-base font-black text-sky-700 mt-1 font-tabular">
                       Rp {currentBillAmount.toLocaleString("id-ID")}
                     </span>
-                    <span className="text-[10px] text-slate-500 mt-0.5">Tunggakan Okt tetap tercatat</span>
+                    <span className="text-[10px] text-slate-500 mt-0.5">Tunggakan {pastPeriodLabel} tetap tercatat</span>
                   </button>
                 </div>
               </div>
@@ -1475,15 +1513,15 @@ function PenagihanLapanganContent() {
                 {hasArrears && paymentScope === "ALL"
                   ? "Total Tagihan Akumulasi (Tunggakan + Berjalan):"
                   : hasArrears && paymentScope === "ARREARS_ONLY"
-                  ? "Pelunasan Khusus Tunggakan Periode Lalu (Oktober 2026):"
-                  : "Total Tagihan Periode Berjalan (November 2026):"}
+                  ? `Pelunasan Khusus Tunggakan (${pastPeriodLabel}):`
+                  : `Total Tagihan Periode Berjalan (${activePeriodShort}):`}
               </span>
               <div className="text-3xl sm:text-4xl font-black text-white font-tabular">
                 Rp {totalDue.toLocaleString("id-ID")}
               </div>
               <p className="text-xs text-slate-300">
                 {hasArrears && paymentScope === "ALL"
-                  ? `Pemakaian Nov: ${usageM3.toFixed(2)} m³ (Rp ${currentBillAmount.toLocaleString("id-ID")}) + Tunggakan Okt (Rp ${arrearsAmount.toLocaleString("id-ID")})`
+                  ? `Berjalan (${activePeriodShort}): ${usageM3.toFixed(2)} m³ (Rp ${currentBillAmount.toLocaleString("id-ID")}) + Tunggakan (${pastPeriodLabel}): Rp ${arrearsAmount.toLocaleString("id-ID")}`
                   : `Pemakaian: ${usageM3.toFixed(2)} m³ • (${billCalc.formulaDescription})`}
               </p>
             </div>
@@ -1750,7 +1788,7 @@ function PenagihanLapanganContent() {
         customers={broadcastList}
         defaultKpspamsName={selectedCustomer?.kpspamsName || "KPSPAMS Lemo Baru"}
         defaultPeriodName={activePeriods[Number(selectedCustomer?.kpspamsId) || 1]?.name || "Periode November 2026"}
-        defaultDueDate="20 November 2026"
+        defaultDueDate="Tanggal 20 Bulan Berjalan"
       />
     </div>
   );

@@ -521,11 +521,11 @@ export function GisBillingRouteMap({
 
           <div className="px-3 py-1 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 font-bold flex items-center space-x-1.5 shadow-sm">
             <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse" />
-            <span>Tunggakan Okt: {totalOctoberArrears} Rumah</span>
+            <span>Menunggak: {totalOctoberArrears} Rumah</span>
           </div>
           <div className="px-3 py-1 rounded-xl bg-sky-50 border border-sky-300 text-sky-800 font-bold flex items-center space-x-1.5 shadow-sm">
             <span className="w-2.5 h-2.5 rounded-full bg-sky-500" />
-            <span>Berjalan Nov: {totalNovemberCurrent} Rumah</span>
+            <span>Berjalan: {totalNovemberCurrent} Rumah</span>
           </div>
           <div className="px-3 py-1 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-800 font-bold flex items-center space-x-1.5 shadow-sm">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
